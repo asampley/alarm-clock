@@ -1,11 +1,7 @@
-#[cfg(feature = "synth-pulse")]
-pub mod pulse;
-
-#[cfg(feature = "synth-sample")]
-pub mod sample;
+pub mod digital;
+pub mod pwm;
 
 use embassy_time::{Duration, Instant};
-use enum_dispatch::enum_dispatch;
 use heapless::index_map::FnvIndexMap;
 use midly::{
 	MidiMessage,
@@ -37,23 +33,6 @@ fn frequency(key: u7) -> f64 {
 	F[usize::from(key.as_int())]
 }
 
-#[enum_dispatch(SynthUpdater)]
-pub enum DynSynthUpdater {
-	#[cfg(feature = "synth-pulse")]
-	Pulse(pulse::PulseUpdater),
-	#[cfg(feature = "synth-sample")]
-	Sample(sample::SampleUpdater),
-}
-
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Updater {
-	#[cfg(feature = "synth-pulse")]
-	Pulse,
-	#[cfg(feature = "synth-sample")]
-	Sample,
-}
-
 pub struct Synth<const NOTES: usize> {
 	instruments: [u7; 16],
 	notes: FnvIndexMap<SoundKey, Sound, NOTES>,
@@ -61,23 +40,20 @@ pub struct Synth<const NOTES: usize> {
 	config: SynthConfig,
 }
 
-#[enum_dispatch]
-pub trait SynthUpdater {
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SynthConfig {
+	pub pluck: InstrumentConfig,
+	pub hold: InstrumentConfig,
+}
+
+pub trait SynthUpdater<T> {
 	fn update<'a>(
 		&mut self,
 		synth_config: &SynthConfig,
 		time_range: (Instant, Instant),
 		sounds: impl Iterator<Item = &'a mut Sound>,
-	) -> Pulse;
-}
-
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct SynthConfig {
-	pub max_note_half_delay_us: u64,
-	pub updater: Updater,
-	pub pluck: InstrumentConfig,
-	pub hold: InstrumentConfig,
+	) -> T;
 }
 
 #[derive(Clone, Debug)]
@@ -92,13 +68,6 @@ pub struct InstrumentConfig {
 struct SoundKey {
 	channel: u4,
 	key: u7,
-}
-
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Pulse {
-	pub on: Duration,
-	pub off: Duration,
 }
 
 #[derive(Debug)]
@@ -140,8 +109,9 @@ impl<const NOTES: usize> Synth<NOTES> {
 	}
 
 	fn add_note(&mut self, sound_key: SoundKey, vel: u7) -> Result<(), ()> {
-		let on_period_ticks = self.config.max_note_half_delay_us as f64 * vel.as_int() as f64
-			/ u7::max_value().as_int() as f64;
+		//let on_period_ticks = self.config.max_note_half_delay_us as f64 * vel.as_int() as f64
+		//	/ u7::max_value().as_int() as f64;
+		let amplitude = vel.as_int() as f64 / u7::max_value().as_int() as f64;
 
 		let instrument = self.instruments[usize::from(sound_key.channel.as_int())];
 
@@ -149,8 +119,8 @@ impl<const NOTES: usize> Synth<NOTES> {
 			instrument,
 			period: Duration::from_micros((1_000_000.0 / frequency(sound_key.key)) as u64),
 			amplitude: Amplitude::Decay {
-				amplitude: on_period_ticks,
-				sustain_transition: on_period_ticks
+				amplitude,
+				sustain_transition: amplitude
 					* self.config.instrument_config(instrument).sustain_ratio,
 			},
 		};
@@ -207,27 +177,16 @@ impl<const NOTES: usize> Synth<NOTES> {
 		self.notes.clear()
 	}
 
-	pub fn update(&mut self, time_range: (Instant, Instant)) -> Pulse {
-		let pulse =
-			self.config
-				.updater
-				.updater()
-				.update(&self.config, time_range, self.notes.values_mut());
+	pub fn update<Out, Updater: SynthUpdater<Out>>(
+		&mut self,
+		updater: &mut Updater,
+		time_range: (Instant, Instant),
+	) -> Out {
+		let pulse = updater.update(&self.config, time_range, self.notes.values_mut());
 
 		self.notes.retain(|_, sound| !sound.amplitude.done());
 
 		pulse
-	}
-}
-
-impl Updater {
-	fn updater(&self) -> DynSynthUpdater {
-		match self {
-			#[cfg(feature = "synth-pulse")]
-			Self::Pulse => DynSynthUpdater::Pulse(pulse::PulseUpdater),
-			#[cfg(feature = "synth-pulse")]
-			Self::Sample => DynSynthUpdater::Sample(sample::SampleUpdater),
-		}
 	}
 }
 

@@ -1,11 +1,12 @@
 [package]
 name = "alarm-clock-generic"
-version = "0.3.0"
+version = "0.6.0"
 authors = ["Alex Sampley"]
 edition = "2024"
 
 [features]
-default = ["synth-pulse", "synth-sample"]
+default = ["synth-pulse", "synth-sample", "synth-digital-wave"]
+
 defmt = [
 	"dep:defmt",
 	"dep:defmt-rtt",
@@ -27,6 +28,12 @@ log = [
 	"embassy-time/log",
 ]
 
+serde = [
+	"dep:serde",
+	"heapless/serde",
+]
+
+synth-digital-wave = []
 synth-pulse = []
 synth-sample = []
 
@@ -51,9 +58,8 @@ embedded-hal-async = { version = "1.0" }
 derive_more = { version = "2.0", default-features = false, features = ["full"] }
 enum_dispatch = "0.3.13"
 futures-lite = { version = "2.6", default-features = false }
-heapless = { version = "0.9.0", default-features = false, features = ["serde"] }
+heapless = { version = "0.9.0", default-features = false }
 libm = { version = "0.2.11" }
 midly = { version = "0.5.3", default-features = false }
-serde = { version = "1.0", default-features = false, features = ["derive"] }
-serde-json-core = "0.6.0"
+serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
 thiserror = { version = "2.0.9", default-features = false }

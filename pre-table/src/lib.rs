@@ -62,7 +62,7 @@ pub fn sin_table(
 	items: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
 	f64_table(
-		|i, size| i as f64 / size as f64 * core::f64::consts::TAU,
+		|i, size| (i as f64 / size as f64 * core::f64::consts::TAU).sin(),
 		items,
 	)
 }

@@ -5,12 +5,13 @@ use alarm_clock_generic::channel::{
 use alarm_clock_generic::drivers::alphanum::Alphanum;
 use alarm_clock_generic::drivers::bmp::Bmp180;
 use alarm_clock_generic::drivers::button::Button;
-use alarm_clock_generic::drivers::buzzer::Buzzer;
 use alarm_clock_generic::drivers::dht::Dht11;
+use alarm_clock_generic::never::Never;
 pub use alarm_clock_generic::startup;
 use alarm_clock_generic::storage::SETTINGS_MAX_SIZE;
 use alarm_clock_generic::synth::Synth;
-use alarm_clock_generic::{Error, SYNTH_NOTES, StartupConfig};
+use alarm_clock_generic::tasks::buzzer::BuzzerPin;
+use alarm_clock_generic::{CONFIG, Error, MIDI_NOTE_CHANNEL, SYNTH_NOTES, StartupConfig};
 use defmt::{error, info};
 
 use embassy_executor::Spawner;
@@ -22,7 +23,11 @@ use esp_hal::Async;
 use esp_hal::gpio::{DriveMode, Flex, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::I2c;
 use esp_hal::interrupt::software::SoftwareInterruptControl;
+use esp_hal::ledc::channel::ChannelIFace;
+use esp_hal::ledc::timer::TimerIFace;
+use esp_hal::ledc::{LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::peripherals::FLASH;
+use esp_hal::time::Rate;
 
 // import alone enables backtrace
 use esp_backtrace as _;
@@ -45,12 +50,11 @@ pub static STORAGE: LazyLock<CriticalSectionMutex<FlashStorage>> = LazyLock::new
 });
 
 type ButtonPin = Input<'static>;
-type BuzzerPin = Output<'static>;
 type DhtPin = Flex<'static>;
 type I2cPin = I2c<'static, Async>;
 type I2cPinError = <I2cPin as i2c::ErrorType>::Error;
 
-pub async fn run(spawner: Spawner) -> Result<(), Error<I2cPinError>> {
+pub async fn run(spawner: Spawner) -> Result<!, Error<I2cPinError>> {
 	use esp_hal::gpio::Pin;
 
 	let p =
@@ -61,8 +65,15 @@ pub async fn run(spawner: Spawner) -> Result<(), Error<I2cPinError>> {
 		SoftwareInterruptControl::new(p.SW_INTERRUPT).software_interrupt0,
 	);
 
-	// create buzzer controller
-	let buzzer_pin = Output::new(p.GPIO14, Level::Low, OutputConfig::default());
+	let mut ledc: esp_hal::ledc::Ledc<'static> = esp_hal::ledc::Ledc::new(p.LEDC);
+	ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
+
+	let buzzer_gpio = Output::new(p.GPIO14, Level::Low, OutputConfig::default());
+
+	let synth = Synth::new(CONFIG.synth_config.clone());
+
+	let update_buzzer_task =
+		update_buzzer(MIDI_NOTE_CHANNEL.receiver(), ledc, buzzer_gpio, synth).unwrap();
 
 	// create button pollers
 	let button_pins = [
@@ -95,11 +106,10 @@ pub async fn run(spawner: Spawner) -> Result<(), Error<I2cPinError>> {
 
 	startup(
 		StartupConfig {
-			buzzer_pin,
 			button_pins,
 			dht_pin,
 			i2c,
-			update_buzzer,
+			update_buzzer: update_buzzer_task,
 			poll_input,
 			dht_task,
 			i2c_task,
@@ -114,10 +124,34 @@ pub async fn run(spawner: Spawner) -> Result<(), Error<I2cPinError>> {
 #[embassy_executor::task]
 async fn update_buzzer(
 	note_receiver: MidiNoteReceiver,
-	buzzer: Buzzer<BuzzerPin>,
+	ledc: Ledc<'static>,
+	buzzer_gpio: Output<'static>,
 	synth: Synth<SYNTH_NOTES>,
 ) {
-	alarm_clock_generic::tasks::buzzer::update_buzzer(note_receiver, buzzer, synth).await
+	let mut lstimer0 = ledc.timer::<LowSpeed>(esp_hal::ledc::timer::Number::Timer0);
+	lstimer0
+		.configure(esp_hal::ledc::timer::config::Config {
+			duty: esp_hal::ledc::timer::config::Duty::Duty5Bit,
+			clock_source: esp_hal::ledc::timer::LSClockSource::APBClk,
+			frequency: Rate::from_khz(24),
+		})
+		.unwrap();
+
+	let mut channel0 = ledc.channel(esp_hal::ledc::channel::Number::Channel0, buzzer_gpio);
+	channel0
+		.configure(esp_hal::ledc::channel::config::Config {
+			timer: &lstimer0,
+			duty_pct: 10,
+			drive_mode: DriveMode::PushPull,
+		})
+		.unwrap();
+
+	alarm_clock_generic::tasks::buzzer::update_buzzer(
+		note_receiver,
+		BuzzerPin::<Never, _>::Pwm(channel0),
+		synth,
+	)
+	.await
 }
 
 #[embassy_executor::task(pool_size = 3)]

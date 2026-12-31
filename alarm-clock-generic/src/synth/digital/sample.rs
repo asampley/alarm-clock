@@ -2,14 +2,18 @@ use core::cmp::{max, min};
 
 use embassy_time::{Duration, Instant};
 
-use crate::synth::{Pulse, Sound, SynthConfig, SynthUpdater, cosr};
+use super::Pulse;
+use crate::synth::digital::DigitalUpdaterConfig;
+use crate::synth::{Sound, SynthConfig, SynthUpdater, cosr};
 
 /// Synthesizes amplitude with pulse width, and frequency with pulse frequency. This is a fast
 /// and decent sounding synthesis but lacks any accuracy with regards to destructive
 /// interference.
-pub struct SampleUpdater;
+pub struct SampleUpdater {
+	pub config: DigitalUpdaterConfig,
+}
 
-impl SynthUpdater for SampleUpdater {
+impl SynthUpdater<Pulse> for SampleUpdater {
 	fn update<'a>(
 		&mut self,
 		synth_config: &SynthConfig,
@@ -30,17 +34,18 @@ impl SynthUpdater for SampleUpdater {
 				sound.period,
 			);
 
-			on_period += area * sound.amplitude.amplitude();
+			on_period +=
+				self.config.max_note_half_delay_us as f64 * area * sound.amplitude.amplitude();
 		}
 
 		let on_period = min(
-			Duration::from_micros(synth_config.max_note_half_delay_us),
+			Duration::from_micros(self.config.max_note_half_delay_us),
 			Duration::from_ticks(max(0, libm::round(on_period) as u64)),
 		);
 
 		Pulse {
 			on: on_period,
-			off: Duration::from_micros(synth_config.max_note_half_delay_us),
+			off: Duration::from_micros(self.config.max_note_half_delay_us),
 		}
 	}
 }

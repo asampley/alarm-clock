@@ -10,11 +10,14 @@ use alarm_clock_generic::channel::{
 use alarm_clock_generic::drivers::alphanum::Alphanum;
 use alarm_clock_generic::drivers::bmp::Bmp180;
 use alarm_clock_generic::drivers::button::Button;
-use alarm_clock_generic::drivers::buzzer::Buzzer;
 use alarm_clock_generic::drivers::dht::Dht11;
+use alarm_clock_generic::never::Never;
 pub use alarm_clock_generic::startup;
 use alarm_clock_generic::synth::Synth;
-use alarm_clock_generic::{Error as HalError, SYNTH_NOTES, StartupConfig};
+use alarm_clock_generic::tasks::buzzer::BuzzerPin;
+use alarm_clock_generic::{
+	CONFIG, Error as HalError, MIDI_NOTE_CHANNEL, SYNTH_NOTES, StartupConfig,
+};
 
 use clap::Parser;
 
@@ -77,7 +80,7 @@ struct DeviceConfig {
 	dht: GpioConfig,
 }
 
-pub async fn run(spawner: Spawner) -> Result<(), Error> {
+pub async fn run(spawner: Spawner) -> Result<!, Error> {
 	env_logger::init();
 
 	let args = Args::parse();
@@ -85,7 +88,7 @@ pub async fn run(spawner: Spawner) -> Result<(), Error> {
 	let config: Config = toml::from_str(&std::fs::read_to_string(&args.config)?)?;
 
 	// create buzzer controller
-	let buzzer_pin = OutputPin::try_from({
+	let buzzer_pin = BuzzerPin::Digital(OutputPin::try_from({
 		let gpio_config = config.device_config.buzzer;
 
 		gpiocdev::Request::builder()
@@ -93,7 +96,11 @@ pub async fn run(spawner: Spawner) -> Result<(), Error> {
 			.with_line(gpio_config.line)
 			.as_output(Value::Inactive)
 			.request()?
-	})?;
+	})?);
+
+	let synth = Synth::new(CONFIG.synth_config.clone());
+
+	let update_buzzer = update_buzzer(MIDI_NOTE_CHANNEL.receiver(), buzzer_pin, synth).unwrap();
 
 	let button_pin_req = |c: &GpioConfig| {
 		let mut builder = gpiocdev::Request::builder();
@@ -148,7 +155,6 @@ pub async fn run(spawner: Spawner) -> Result<(), Error> {
 
 	startup(
 		StartupConfig {
-			buzzer_pin,
 			button_pins,
 			dht_pin,
 			i2c,
@@ -161,15 +167,13 @@ pub async fn run(spawner: Spawner) -> Result<(), Error> {
 		},
 		spawner,
 	)
-	.await?;
-
-	Ok(())
+	.await?
 }
 
 #[embassy_executor::task]
 async fn update_buzzer(
 	note_receiver: MidiNoteReceiver,
-	buzzer: Buzzer<OutputPin>,
+	buzzer: BuzzerPin<OutputPin, Never>,
 	synth: Synth<SYNTH_NOTES>,
 ) {
 	alarm_clock_generic::tasks::buzzer::update_buzzer(note_receiver, buzzer, synth).await

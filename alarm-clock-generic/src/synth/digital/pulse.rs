@@ -2,14 +2,17 @@ use core::cmp::{max, min};
 
 use embassy_time::{Duration, Instant};
 
-use crate::synth::{Pulse, Sound, SynthConfig, SynthUpdater};
+use super::Pulse;
+use crate::synth::{Sound, SynthConfig, SynthUpdater, digital::DigitalUpdaterConfig};
 
 /// Synthesizes amplitude with pulse width, and frequency with pulse frequency. This is a fast
 /// and decent sounding synthesis but lacks any accuracy with regards to destructive
 /// interference.
-pub struct PulseUpdater;
+pub struct PulseUpdater {
+	pub config: DigitalUpdaterConfig,
+}
 
-impl SynthUpdater for PulseUpdater {
+impl SynthUpdater<Pulse> for PulseUpdater {
 	fn update<'a>(
 		&mut self,
 		synth_config: &SynthConfig,
@@ -34,7 +37,8 @@ impl SynthUpdater for PulseUpdater {
 					sound.period,
 				);
 
-				on_period += sound.amplitude.amplitude();
+				on_period +=
+					self.config.max_note_half_delay_us as f64 * sound.amplitude.amplitude();
 
 				sound_next_time += sound_until;
 			}
@@ -49,12 +53,12 @@ impl SynthUpdater for PulseUpdater {
 		}
 
 		let on_period = min(
-			Duration::from_micros(synth_config.max_note_half_delay_us),
+			Duration::from_micros(self.config.max_note_half_delay_us),
 			Duration::from_ticks(max(0, on_period as u64)),
 		);
 
 		let off_period = max(
-			Duration::from_micros(synth_config.max_note_half_delay_us),
+			Duration::from_micros(self.config.max_note_half_delay_us),
 			until_next
 				.checked_sub(on_period)
 				.unwrap_or(Duration::from_ticks(0)),

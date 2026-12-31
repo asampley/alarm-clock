@@ -1,5 +1,6 @@
 #![no_std]
 #![feature(impl_trait_in_assoc_type)]
+#![feature(never_type)]
 
 use defmt_or_log::{Debug2Format, FormatOrDebug};
 
@@ -7,7 +8,7 @@ pub use defmt_or_log::{debug, error, info, trace, warn};
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
 
-use embassy_executor::{SpawnError, Spawner};
+use embassy_executor::{SpawnError, SpawnToken, Spawner};
 
 use embassy_time::Duration;
 use embedded_hal::digital::{InputPin, OutputPin};
@@ -19,7 +20,7 @@ use futures_lite::FutureExt;
 use thiserror::Error;
 
 pub mod drivers;
-use drivers::{alphanum::Alphanum, bmp::Bmp180, button::Button, buzzer::Buzzer, dht::Dht11};
+use drivers::{alphanum::Alphanum, bmp::Bmp180, button::Button, dht::Dht11};
 
 pub mod tweaks;
 use tweaks::Config;
@@ -34,12 +35,13 @@ use channel::{
 mod midi_dir;
 use midi_dir::MIDI_DIR;
 
+pub mod never;
+
 mod selector;
 
 pub mod storage;
 
 pub mod synth;
-use synth::Synth;
 
 mod states;
 use states::{
@@ -58,7 +60,6 @@ use time::ClockTime;
 
 use crate::drivers::bmp::BmpError;
 use crate::storage::{LOAD_HAL, SAVE_HAL, load_settings};
-use crate::tasks::buzzer::UpdateBuzzerTask;
 use crate::tasks::dht::DhtTask;
 use crate::tasks::i2c::I2cTask;
 use crate::tasks::input::PollInputTask;
@@ -72,7 +73,7 @@ pub const SYNTH_NOTES: usize = 32;
 
 static ALPHANUM_CHANNEL: AlphanumChannel = Channel::new();
 static EVENT_CHANNEL: EventChannel = Channel::new();
-static MIDI_NOTE_CHANNEL: MidiNoteChannel = Channel::new();
+pub static MIDI_NOTE_CHANNEL: MidiNoteChannel = Channel::new();
 static PLAYER_CHANNEL: PlayerChannel = Channel::new();
 static SENSOR_CHANNEL: SensorPubSub = PubSubChannel::new();
 static TIMER_CHANNEL: TimerChannel = Channel::new();
@@ -97,18 +98,16 @@ impl<I2c: FormatOrDebug> From<SpawnError> for Error<I2c> {
 pub type SaveSettings = fn(bytes: &[u8]) -> Result<(), ()>;
 pub type LoadSettings = fn(bytes: &mut [u8]) -> Result<(), ()>;
 
-pub struct StartupConfig<P1, P2, P3, P4, T1, T2, T3, T4>
+pub struct StartupConfig<P2, P3, P4, T1, T2, T3, T4>
 where
-	P1: OutputPin,
 	P2: InputPin + Wait,
 	P3: InputPin + OutputPin,
 	P4: AsyncI2c + SyncI2c,
 {
-	pub buzzer_pin: P1,
 	pub button_pins: [(ButtonFunction, P2); 3],
 	pub dht_pin: P3,
 	pub i2c: P4,
-	pub update_buzzer: UpdateBuzzerTask<T1, P1>,
+	pub update_buzzer: SpawnToken<T1>,
 	pub poll_input: PollInputTask<T2, P2>,
 	pub dht_task: DhtTask<T3, P3>,
 	pub i2c_task: I2cTask<T4, P4>,
@@ -116,12 +115,11 @@ where
 	pub load_settings: Option<LoadSettings>,
 }
 
-pub async fn startup<P1, P2, P3, P4, T1, T2, T3, T4>(
-	mut startup_config: StartupConfig<P1, P2, P3, P4, T1, T2, T3, T4>,
+pub async fn startup<P2, P3, P4, T1, T2, T3, T4>(
+	mut startup_config: StartupConfig<P2, P3, P4, T1, T2, T3, T4>,
 	spawner: Spawner,
-) -> Result<(), Error<P4::Error>>
+) -> Result<!, Error<P4::Error>>
 where
-	P1: OutputPin,
 	P2: InputPin + Wait,
 	P3: InputPin + OutputPin,
 	P4: AsyncI2c + SyncI2c + i2c::ErrorType<Error: FormatOrDebug>,
@@ -135,8 +133,6 @@ where
 	startup_config
 		.load_settings
 		.map(|v| LOAD_HAL.get_or_init(|| v));
-
-	let synth = Synth::new(config.synth_config.clone());
 
 	let mut alphanum = Alphanum::new(&mut startup_config.i2c).map_err(Error::Alphanum)?;
 	alphanum
@@ -174,8 +170,6 @@ where
 		.button_pins
 		.map(|(f, p)| (f, Button::new(p, button_bounce_time)));
 
-	let buzzer = Buzzer::new(startup_config.buzzer_pin);
-
 	let dht = Dht11::new(startup_config.dht_pin);
 
 	// load settings
@@ -184,12 +178,8 @@ where
 		Err(e) => error!("Failed to load settings: {:?}", Debug2Format(&e)),
 	};
 
-	// start task to update buzzer
-	spawner.spawn((startup_config.update_buzzer)(
-		MIDI_NOTE_CHANNEL.receiver(),
-		buzzer,
-		synth,
-	)?);
+	// start task for buzzer
+	spawner.spawn(startup_config.update_buzzer);
 
 	// start task to read poll button
 	for (function, button) in buttons {

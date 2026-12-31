@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "linux"), no_std, no_main)]
 #![feature(impl_trait_in_assoc_type)]
+#![feature(never_type)]
 
 #[cfg(target_os = "linux")]
 mod linux;
